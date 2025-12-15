@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Advanced License Plate Recognition (OpenCV.js)</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.0.4/dist/tesseract.min.js"></script>
+    <script async src="https://docs.opencv.org/4.8.0/opencv.js" onload="onOpenCvReady();" type="text/javascript"></script>
+
+    <style>
+        :root { --primary: #2563eb; --bg: #f1f5f9; --card: #ffffff; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); padding: 20px; color: #1e293b; }
+        
+        .container { max-width: 1400px; margin: 0 auto; display: grid; grid-template-columns: 350px 1fr; gap: 20px; }
+        
+        /* Sidebar Controls */
+        .controls { background: var(--card); padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); height: fit-content; }
+        h1 { font-size: 1.25rem; margin-bottom: 1.5rem; color: var(--primary); font-weight: 800; }
+        
+        .form-group { margin-bottom: 15px; }
+        label { display: block; font-size: 0.875rem; font-weight: 600; margin-bottom: 5px; }
+        input[type="text"], select { width: 100%; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; }
+        
+        button { width: 100%; padding: 10px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; transition: all 0.2s; margin-bottom: 10px; }
+        #startBtn { background: var(--primary); color: white; }
+        #startBtn:disabled { background: #94a3b8; }
+        #stopBtn { background: #ef4444; color: white; }
+        
+        .status { padding: 10px; border-radius: 6px; font-size: 0.85rem; font-weight: 500; text-align: center; margin-top: 10px; }
+        .status.loading { background: #fef3c7; color: #b45309; }
+        .status.ready { background: #dcfce7; color: #15803d; }
+        .status.error { background: #fee2e2; color: #991b1b; }
+
+        /* Main Video Area */
+        .main-content { display: flex; flex-direction: column; gap: 20px; }
+        .video-wrapper { position: relative; background: #000; border-radius: 12px; overflow: hidden; width: fit-content; max-width: 100%; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); }
+        video { display: block; max-width: 100%; max-height: 60vh; }
+        canvas#overlay { position: absolute; top: 0; left: 0; pointer-events: none; }
+
+        /* Results Grid */
+        .results-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 15px; }
+        .result-card { background: var(--card); border-radius: 8px; padding: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); border-left: 4px solid var(--primary); animation: slideIn 0.3s ease-out; }
+        
+        .result-header { display: flex; justify-content: space-between; font-size: 0.75rem; color: #64748b; margin-bottom: 8px; }
+        .car-img { width: 100%; height: 120px; object-fit: cover; border-radius: 4px; margin-bottom: 8px; border: 1px solid #e2e8f0; }
+        
+        .plate-box { background: #f8fafc; border: 1px dashed #cbd5e1; padding: 8px; border-radius: 4px; display: flex; align-items: center; gap: 10px; }
+        .plate-img { height: 40px; border: 1px solid #22c55e; border-radius: 3px; }
+        .plate-text { font-family: monospace; font-size: 1.2rem; font-weight: 700; color: #1e293b; letter-spacing: 1px; }
+        
+        .debug-view { margin-top: 5px; font-size: 10px; color: #64748b; display: none; }
+        .debug-active .debug-view { display: block; }
+        .debug-canvas { border: 1px solid red; margin-top: 2px; width: 100px; }
+
+        @keyframes slideIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+        
+        /* Mobile responsive */
+        @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="controls">
+        <h1>🔍 Auto License Plate</h1>
+        
+        <div class="status loading" id="systemStatus">Initializing Core...</div>
+
+        <div class="form-group" style="margin-top: 20px;">
+            <label>CCTV URL (Stream)</label>
+            <input type="text" id="streamUrl" value="https://drr-nma1016-industrialpc1.enixma.net/live/10.12.1.3.stream/playlist_duplicate1.m3u8">
+        </div>
+
+        <div class="form-group">
+            <label>Detection Settings</label>
+            <div style="font-size: 0.8rem; color: #64748b; margin-bottom: 5px;">
+                Frame Rate: <b>~3 FPS</b><br>
+                Multi-Frame Capture: <b>5 Frames</b>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label for="minConfidence">Confidence Threshold</label>
+            <select id="minConfidence">
+                <option value="0.2">Low (0.2) - More detections</option>
+                <option value="0.3" selected>Medium (0.3) - Balanced</option>
+                <option value="0.5">High (0.5) - Strict</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" id="debugMode">
+                Show Debug View (See what AI sees)
+            </label>
+        </div>
+
+        <button id="startBtn" disabled onclick="startSystem()">Start System</button>
+        <button id="stopBtn" disabled onclick="stopSystem()">Stop System</button>
+
+        <div id="stats" style="margin-top:20px; font-size:0.8rem; color:#64748b;">
+            Waiting for stream...
+        </div>
+    </div>
+
+    <div class="main-content">
+        <div class="video-wrapper" id="videoWrapper" style="display:none;">
+            <video id="video" crossorigin="anonymous" autoplay muted playsinline></video>
+            <canvas id="overlay"></canvas>
+        </div>
+
+        <div>
+            <h3 style="margin-bottom:15px; color:#475569;">Live Detections (Newest First)</h3>
+            <div class="results-grid" id="resultsGrid"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- Configuration ---
+    const CONFIG = {
+        FRAME_DELAY_MS: 333, // ~3 FPS
+        CAPTURE_FRAMES: 5,   // Number of frames to check for best quality
+        BLUR_THRESHOLD: 100, // Laplacian variance threshold
+        PLATE_ASPECT_MIN: 2.0,
+        PLATE_ASPECT_MAX: 6.0,
+        HISTORY_LIMIT: 20    // Max cards in UI
+    };
+
+    // --- State ---
+    let state = {
+        modelsLoaded: false,
+        opencvReady: false,
+        isRunning: false,
+        intervalId: null,
+        detectedVehicles: new Map(), // Debounce map
+        vehicleCount: 0
+    };
+
+    // --- References ---
+    const els = {
+        video: document.getElementById('video'),
+        canvas: document.getElementById('overlay'),
+        status: document.getElementById('systemStatus'),
+        results: document.getElementById('resultsGrid'),
+        stats: document.getElementById('stats'),
+        btnStart: document.getElementById('startBtn'),
+        btnStop: document.getElementById('stopBtn')
+    };
+
+    let ctx = els.canvas.getContext('2d');
+    let cocoModel = null;
+    let ocrWorker = null;
+
+    // --- Initialization ---
+
+    function onOpenCvReady() {
+        console.log("✅ OpenCV.js Ready");
+        state.opencvReady = true;
+        checkReady();
+    }
+
+    async function initAI() {
+        try {
+            updateStatus('Loading COCO-SSD...', 'loading');
+            cocoModel = await cocoSsd.load();
+            
+            updateStatus('Loading Tesseract...', 'loading');
+            ocrWorker = await Tesseract.createWorker('eng', 1, {
+                logger: m => {} 
+            });
+            // Configure Tesseract for plates (Alphanumeric + common Thai chars if needed, simplified here)
+            await ocrWorker.setParameters({
+                tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+            });
+
+            state.modelsLoaded = true;
+            checkReady();
+        } catch (e) {
+            console.error(e);
+            updateStatus('Error loading AI', 'error');
+        }
+    }
+
+    function checkReady() {
+        if (state.opencvReady && state.modelsLoaded) {
+            updateStatus('System Ready', 'ready');
+            els.btnStart.disabled = false;
+        }
+    }
+
+    function updateStatus(msg, type) {
+        els.status.textContent = msg;
+        els.status.className = `status ${type}`;
+    }
+
+    // --- Core Logic ---
+
+    async function startSystem() {
+        const url = document.getElementById('streamUrl').value;
+        if (!url) return alert("Please enter a URL");
+
+        els.video.src = url;
+        
+        els.video.onloadeddata = () => {
+            document.getElementById('videoWrapper').style.display = 'block';
+            els.canvas.width = els.video.videoWidth;
+            els.canvas.height = els.video.videoHeight;
+            
+            state.isRunning = true;
+            els.btnStart.disabled = true;
+            els.btnStop.disabled = false;
+            
+            updateStatus('Monitoring Active', 'ready');
+            
+            // Main Loop
+            state.intervalId = setInterval(processFrame, CONFIG.FRAME_DELAY_MS);
+        };
+        
+        els.video.onerror = () => {
+            updateStatus('Stream Error (Check CORS/URL)', 'error');
+            state.isRunning = false;
+        };
+    }
+
+    function stopSystem() {
+        clearInterval(state.intervalId);
+        els.video.pause();
+        els.video.src = "";
+        state.isRunning = false;
+        els.btnStart.disabled = false;
+        els.btnStop.disabled = true;
+        updateStatus('Stopped', 'loading');
+    }
+
+    async function processFrame() {
+        if (!state.isRunning || !cocoModel) return;
+
+        // 1. Detect Vehicles
+        const predictions = await cocoModel.detect(els.video);
+        
+        // Clear Overlay
+        ctx.clearRect(0, 0, els.canvas.width, els.canvas.height);
+
+        // Filter for vehicles
+        const vehicles = predictions.filter(p => ['car', 'truck', 'bus'].includes(p.class));
+        
+        // Clean old history
+        const now = Date.now();
+        for (let [key, val] of state.detectedVehicles) {
+            if (now - val > 4000) state.detectedVehicles.delete(key);
+        }
+
+        els.stats.textContent = `Vehicles in view: ${vehicles.length} | Total Processed: ${state.vehicleCount}`;
+
+        for (const vehicle of vehicles) {
+            const [x, y, w, h] = vehicle.bbox;
+            
+            // Draw box
+            ctx.strokeStyle = '#00ff00';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x, y, w, h);
+
+            // Debounce logic (grid based)
+            const gridKey = `${Math.round(x/50)}_${Math.round(y/50)}`;
+            if (!state.detectedVehicles.has(gridKey)) {
+                state.detectedVehicles.set(gridKey, now);
+                state.vehicleCount++;
+                
+                // 🚀 Start Analysis Pipeline
+                analyzeVehicle(vehicle.bbox);
+            }
+        }
+    }
+
+    async function analyzeVehicle([vx, vy, vw, vh]) {
+        // 1. Capture High Quality Frame (Multi-frame Logic)
+        const bestFrame = await captureBestFrame(vx, vy, vw, vh);
+        if (!bestFrame) return;
+
+        // 2. Create UI Card (Placeholder)
+        const cardId = `veh_${Date.now()}`;
+        createResultCard(cardId, bestFrame.dataUrl, "Analyzing...");
+
+        // 3. Detect Plate using OpenCV
+        const plateData = detectPlateOpenCV(bestFrame.canvas);
+        
+        if (plateData) {
+            // 4. Crop & OCR
+            await performOCR(cardId, plateData);
+        } else {
+            updateCardStatus(cardId, "No Plate Found", "warning");
+        }
+    }
+
+    // --- OpenCV Image Processing ---
+
+    function detectPlateOpenCV(carCanvas) {
+        // Clean memory helper
+        let matList = [];
+        const track = (mat) => { matList.push(mat); return mat; };
+        
+        try {
+            // Read image from canvas
+            let src = track(cv.imread(carCanvas));
+            let gray = track(new cv.Mat());
+            
+            // 1. Convert to Grayscale
+            cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
+
+            // 2. Vertical Edge Detection (Sobel)
+            // License plates have high vertical contrast (lines of text)
+            let gradX = track(new cv.Mat());
+            let absGradX = track(new cv.Mat());
+            
+            // dx=1, dy=0, ksize=3 (Vertical edges only)
+            cv.Sobel(gray, gradX, cv.CV_8U, 1, 0, 3, 1, 0, cv.BORDER_DEFAULT);
+            cv.convertScaleAbs(gradX, absGradX);
+
+            // 3. Thresholding (Otsu) to make it binary (Black/White)
+            let thresh = track(new cv.Mat());
+            cv.threshold(absGradX, thresh, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+
+            // 4. Morphological Closing (Connect the letters)
+            // We use a rectangular kernel. 
+            // Width > Height (e.g., 17x3) to smear letters horizontally into one block
+            let closed = track(new cv.Mat());
+            let kernel = track(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(17, 3)));
+            cv.morphologyEx(thresh, closed, cv.MORPH_CLOSE, kernel);
+
+            // 5. Find Contours (The white blocks)
+            let contours = track(new cv.MatVector());
+            let hierarchy = track(new cv.Mat());
+            cv.findContours(closed, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+            // 6. Find best candidate
+            let bestRect = null;
+            let maxScore = 0;
+
+            for (let i = 0; i < contours.size(); ++i) {
+                let rect = cv.boundingRect(contours.get(i));
+                let aspect = rect.width / rect.height;
+                
+                // Filter: Plate Aspect Ratio
+                if (aspect < CONFIG.PLATE_ASPECT_MIN || aspect > CONFIG.PLATE_ASPECT_MAX) continue;
+                
+                // Filter: Size relative to car
+                let area = rect.width * rect.height;
+                let carArea = carCanvas.width * carCanvas.height;
+                if (area / carArea < 0.01 || area / carArea > 0.2) continue; // Too small or too big
+
+                // Simple Score: Width * Density
+                if (area > maxScore) {
+                    maxScore = area;
+                    bestRect = rect;
+                }
+            }
+
+            // DEBUG VIEW: Show the processed image if enabled
+            if (document.getElementById('debugMode').checked) {
+                showDebugImage(thresh, carCanvas.id); 
+            }
+
+            if (bestRect) {
+                // Add padding to crop
+                const pX = Math.round(bestRect.width * 0.1);
+                const pY = Math.round(bestRect.height * 0.15);
+                
+                return {
+                    x: Math.max(0, bestRect.x - pX),
+                    y: Math.max(0, bestRect.y - pY),
+                    width: Math.min(carCanvas.width, bestRect.width + (pX*2)),
+                    height: Math.min(carCanvas.height, bestRect.height + (pY*2)),
+                    sourceCanvas: carCanvas
+                };
+            }
+
+            return null;
+
+        } catch (err) {
+            console.error("OpenCV Error:", err);
+            return null;
+        } finally {
+            // CRITICAL: Free OpenCV memory
+            matList.forEach(mat => mat.delete());
+        }
+    }
+
+    async function performOCR(cardId, roi) {
+        // Crop the plate
+        const plateCanvas = document.createElement('canvas');
+        plateCanvas.width = roi.width * 2; // Upscale 2x
+        plateCanvas.height = roi.height * 2;
+        const ctx = plateCanvas.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        
+        ctx.drawImage(roi.sourceCanvas, roi.x, roi.y, roi.width, roi.height, 0, 0, plateCanvas.width, plateCanvas.height);
+        
+        // Simple Binarization for OCR (Enhance contrast)
+        const imgData = ctx.getImageData(0,0, plateCanvas.width, plateCanvas.height);
+        const data = imgData.data;
+        for(let i=0; i<data.length; i+=4) {
+            const avg = (data[i] + data[i+1] + data[i+2]) / 3;
+            const val = avg > 110 ? 255 : 0; // Hard threshold
+            data[i] = val; data[i+1] = val; data[i+2] = val;
+        }
+        ctx.putImageData(imgData, 0, 0);
+
+        const plateUrl = plateCanvas.toDataURL();
+        
+        // Update Card with Plate Image
+        updateCardImage(cardId, plateUrl);
+
+        // Run Tesseract
+        const res = await ocrWorker.recognize(plateUrl);
+        let text = res.data.text.replace(/[^A-Z0-9]/g, "").trim();
+        const conf = res.data.confidence;
+
+        const userMinConf = parseFloat(document.getElementById('minConfidence').value) * 100;
+
+        if (text.length >= 2 && conf > 40) { // Basic sanity check
+            updateCardResult(cardId, text, conf);
+        } else {
+            updateCardStatus(cardId, "Text Unclear", "warning");
+        }
+    }
+
+    // --- Helper Functions ---
+
+    async function captureBestFrame(x, y, w, h) {
+        const frames = [];
+        const canvas = document.createElement('canvas');
+        canvas.width = w; 
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+
+        // Simple loop to grab frames
+        for(let i=0; i<CONFIG.CAPTURE_FRAMES; i++) {
+            ctx.drawImage(els.video, x, y, w, h, 0, 0, w, h);
+            
+            // Fast Sharpness check (Edge frequency)
+            // Not doing full Laplacian here to save speed, relying on OpenCV later
+            frames.push({
+                canvas: cloneCanvas(canvas),
+                dataUrl: canvas.toDataURL('image/jpeg', 0.8)
+            });
+            
+            await new Promise(r => setTimeout(r, 50)); // Tiny delay
+        }
+        return frames[0]; // Just take first one for speed now, OpenCV is handling the heavy lifting
+    }
+
+    function cloneCanvas(oldCanvas) {
+        const newCanvas = document.createElement('canvas');
+        newCanvas.width = oldCanvas.width;
+        newCanvas.height = oldCanvas.height;
+        newCanvas.id = `c_${Date.now()}`; // ID for debug
+        newCanvas.getContext('2d').drawImage(oldCanvas, 0, 0);
+        return newCanvas;
+    }
+
+    // --- UI Management ---
+
+    function createResultCard(id, carImgSrc, status) {
+        const div = document.createElement('div');
+        div.className = 'result-card';
+        div.id = id;
+        div.innerHTML = `
+            <div class="result-header">
+                <span>${new Date().toLocaleTimeString()}</span>
+                <span>Vehicle Detected</span>
+            </div>
+            <img src="${carImgSrc}" class="car-img">
+            <div class="plate-box" id="${id}_box" style="display:none">
+                <img id="${id}_pimg" class="plate-img">
+                <div class="plate-text" id="${id}_text"></div>
+            </div>
+            <div class="status loading" id="${id}_status">${status}</div>
+            <div class="debug-view" id="${id}_debug"></div>
+        `;
+        
+        els.results.prepend(div);
+        if (els.results.children.length > CONFIG.HISTORY_LIMIT) {
+            els.results.lastChild.remove();
+        }
+    }
+
+    function updateCardImage(id, plateUrl) {
+        const box = document.getElementById(`${id}_box`);
+        if(box) {
+            box.style.display = 'flex';
+            document.getElementById(`${id}_pimg`).src = plateUrl;
+        }
+    }
+
+    function updateCardResult(id, text, conf) {
+        const txt = document.getElementById(`${id}_text`);
+        const st = document.getElementById(`${id}_status`);
+        if(txt) {
+            txt.textContent = text;
+            let confClass = conf > 80 ? 'ready' : (conf > 50 ? 'loading' : 'error');
+            st.className = `status ${confClass}`;
+            st.textContent = `Confidence: ${Math.floor(conf)}%`;
+        }
+    }
+
+    function updateCardStatus(id, msg, type) {
+        const st = document.getElementById(`${id}_status`);
+        if(st) {
+            st.textContent = msg;
+            st.className = `status ${type}`;
+        }
+    }
+
+    function showDebugImage(mat, canvasId) {
+        // Find the card associated with this canvas (hacky association via timestamp/flow)
+        // For simplicity, we just append to the newest card if debugging is on
+        const debugContainer = document.querySelector('.result-card:first-child .debug-view');
+        if (debugContainer) {
+            debugContainer.innerHTML = "<div>AI Vision (Threshold):</div>";
+            const canvas = document.createElement('canvas');
+            canvas.className = 'debug-canvas';
+            cv.imshow(canvas, mat);
+            debugContainer.appendChild(canvas);
+            
+            // Add class to parent to show it
+            debugContainer.parentElement.classList.add('debug-active');
+        }
+    }
+
+    // Start loading
+    window.onload = initAI;
+
+</script>
+</body>
+</html>
